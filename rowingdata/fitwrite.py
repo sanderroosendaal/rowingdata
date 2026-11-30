@@ -69,6 +69,7 @@ RECORDING_STRATEGY_FIELD_ID = 10
 SLIP_THRESHOLD_FIELD_ID = 94
 WASH_THRESHOLD_FIELD_ID = 95
 STROKE_STATE_FIELD_ID = 96
+TIMESTAMP_MS_FIELD_ID = 97
 HANDLE_FORCE_CURVE_FIELD_ID = int(_FIT_EXPORT_RAW.get('handle_force_curve_field_id', 60))
 HANDLE_FORCE_CURVE_NAME = 'HandleForceCurve'
 INSTROKE_AXIS_FIELD_IDS = frozenset((90, 91, 92))
@@ -266,6 +267,17 @@ def _values_for_fit_field(arr, units, scale, base_type):
         min_display = -32768.0 / scale if scale else -32768.0
         arr = np.clip(arr, min_display, max_display)
     return arr
+
+
+def _fit_whole_second_ms(unixtime):
+    """Unix time in s -> ms for a fit-tool date_time, truncated to the whole second.
+
+    fit-tool rounds a date_time to the nearest second. Records write the truncated
+    second plus TimestampMs (field 97, §5.1), so Lap, Session and Event times are
+    truncated the same way to stay in step with their records.
+    """
+    total_ms = int(round(float(unixtime) * 1000.0))
+    return (total_ms // 1000) * 1000
 
 
 def _split_cadence_arrays(df, nr_rows):
@@ -475,7 +487,7 @@ def _compute_interval_summaries(df, lap_col, unixtimes, distance_m, heart_rate, 
         if len(indices) == 0:
             continue
 
-        start_time_ms = int(unixtimes[indices[0]] * 1000)
+        start_time_ms = _fit_whole_second_ms(unixtimes[indices[0]])
         first_t = float(unixtimes[indices[0]])
         last_t = float(unixtimes[indices[-1]])
         if j + 1 < len(interval_nrs):
@@ -701,8 +713,15 @@ def write_fit(file_name, df, row_date="2016-01-01", notes="Exported by Rowingdat
     else:
         unixtimes = seconds
 
+    # Record time to the millisecond, split into the native whole-second timestamp
+    # and TimestampMs (field 97, §5.1). The split truncates, so the native
+    # timestamp is the floor of the true time: 12:00:05.999 -> 12:00:05 + 999 ms.
+    record_total_ms = np.round(np.asarray(unixtimes, dtype=np.float64) * 1000.0).astype(np.int64)
+    record_whole_s = record_total_ms // 1000
+    record_ms = record_total_ms - record_whole_s * 1000
+
     # FIT timestamps in milliseconds (fit-tool convention for timestamp fields)
-    start_time_ms = int(unixtimes[0] * 1000)
+    start_time_ms = _fit_whole_second_ms(unixtimes[0])
     total_elapsed_ms = int((unixtimes[-1] - unixtimes[0]) * 1000) if nr_rows > 1 else 0
     total_elapsed_s = (unixtimes[-1] - unixtimes[0]) if nr_rows > 1 else 0.0  # seconds, for Activity/Session/Lap
 
@@ -795,6 +814,12 @@ def write_fit(file_name, df, row_date="2016-01-01", notes="Exported by Rowingdat
                 arr = _values_for_fit_field(arr, units, scale, base_type)
                 dev_arrays[field_id] = arr
                 dev_specs.append((field_id, col, name, base_type, size, scale, units))
+        # TimestampMs (97): only when the record times carry sub-second information
+        if np.any(record_ms != 0):
+            for field_id, name, base_type, size, scale, units in _spec['RECORD_TIME_DEV_FIELDS']:
+                if field_id == TIMESTAMP_MS_FIELD_ID:
+                    dev_arrays[field_id] = record_ms.astype(np.float64)
+                    dev_specs.append((field_id, '_record_time', name, base_type, size, scale, units))
         for fd in OARLOCK_DEV_FIELDS:
             field_id, possible_cols, name, base_type, size, scale, units = fd
             col = next((c for c in possible_cols if c in df.columns), None)
@@ -1162,7 +1187,7 @@ def write_fit(file_name, df, row_date="2016-01-01", notes="Exported by Rowingdat
                         dev.set_value(0, val)
                         dev_fields.append(dev)
         rec = RecordMessage(developer_fields=dev_fields) if dev_fields else RecordMessage()
-        rec.timestamp = int(unixtimes[i] * 1000)
+        rec.timestamp = int(record_whole_s[i]) * 1000  # whole seconds; ms in field 97
         rec.distance = float(distance_m[i])
         rec.heart_rate = heart_rate[i] if heart_rate[i] > 0 else None
         rec.cadence = cadence[i] if cadence[i] > 0 else None
@@ -1241,7 +1266,7 @@ def write_fit(file_name, df, row_date="2016-01-01", notes="Exported by Rowingdat
     event_stop = EventMessage()
     event_stop.event = Event.TIMER
     event_stop.event_type = EventType.STOP_ALL
-    event_stop.timestamp = int(unixtimes[-1] * 1000) if nr_rows > 0 else start_time_ms
+    event_stop.timestamp = _fit_whole_second_ms(unixtimes[-1]) if nr_rows > 0 else start_time_ms
     builder.add(event_stop)
 
     fit_file = builder.build()

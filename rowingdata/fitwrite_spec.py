@@ -78,9 +78,9 @@ def load_fit_spec_raw():
 
 def _validate_spec(raw):
     version = raw.get('version', 0)
-    if version not in (1, 2, 3, 4, 5, 6):
+    if version not in (1, 2, 3, 4, 5, 6, 7):
         warnings.warn(
-            'fit_export_spec.json version %s may be unsupported (expected 1 to 6)' % version,
+            'fit_export_spec.json version %s may be unsupported (expected 1 to 7)' % version,
             UserWarning,
             stacklevel=2,
         )
@@ -104,6 +104,7 @@ def _materialize_dev_field_tuples(raw):
     oarlock = []
     peak = []
     instroke_axis = []
+    record_time = []
     dual_sides = {}
 
     for row in raw['developer_fields']:
@@ -143,6 +144,9 @@ def _materialize_dev_field_tuples(raw):
             )
         elif group == 'instroke_axis':
             instroke_axis.append((fid, name, bt, size, scale, units))
+        elif group == 'record_time':
+            # Computed from the record time, not from a DataFrame column (TimestampMs)
+            record_time.append((fid, name, bt, size, scale, units))
         elif group == 'metadata':
             # Session-level fields (RecordingStrategy, thresholds) are handled in fitwrite.py
             pass
@@ -168,6 +172,7 @@ def _materialize_dev_field_tuples(raw):
         'OARLOCK_DUAL_PAIRS': oarlock_dual_pairs,
         'PEAK_POSITION_DEV_FIELDS': peak,
         'INSTROKE_AXIS_DEV_FIELDS': instroke_axis,
+        'RECORD_TIME_DEV_FIELDS': record_time,
     }
 
 
@@ -175,7 +180,8 @@ def load_fit_spec():
     """
     Load and validate FIT export spec; cache globally.
     Returns dict with keys: raw, ROWING_DEV_FIELDS, OARLOCK_DEV_FIELDS, OARLOCK_DUAL_PAIRS,
-    PEAK_POSITION_DEV_FIELDS, INSTROKE_AXIS_DEV_FIELDS, instroke_column_map,
+    PEAK_POSITION_DEV_FIELDS, INSTROKE_AXIS_DEV_FIELDS, RECORD_TIME_DEV_FIELDS,
+    instroke_column_map,
     abscissa_enum, instroke_axis_field_ids, always_emit_field_ids, instroke_dynamic.
     """
     global _SPEC_CACHE

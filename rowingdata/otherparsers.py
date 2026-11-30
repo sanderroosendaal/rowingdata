@@ -816,6 +816,7 @@ class FITParser(object):
 
         self.df.rename(columns=newcolnames,inplace=True)
         self._map_standard_developer_fields()
+        self._apply_timestamp_ms()
         self._apply_lap_intensity()
 
         # timestamp
@@ -837,6 +838,22 @@ class FITParser(object):
         except (ValueError, AttributeError, TypeError):  # pragma: no cover
             pass
         return None
+
+    def _apply_timestamp_ms(self):
+        """Add TimestampMs (record field 97) to the whole-second record time (§5.1).
+
+        Values of 1000 and above are invalid and read as missing; a missing value
+        leaves the record at its whole second. Elapsed time is recomputed.
+        """
+        column = ' TimestampMs (ms)'
+        if column not in self.df.columns:
+            return
+        ms = pd.to_numeric(self.df[column], errors='coerce')
+        ms = ms.where((ms >= 0) & (ms < 1000)).fillna(0.0)
+        timestamps = self.df['TimeStamp (sec)'] + ms.values / 1000.0
+        self.df['TimeStamp (sec)'] = timestamps
+        self.df[' ElapsedTime (sec)'] = timestamps - timestamps.values[0]
+        self.df.drop(columns=[column], inplace=True)
 
     def _apply_lap_intensity(self):
         """Resolve WorkoutState: lap intensity wins; FIT intensity values -> rowingdata codes."""
