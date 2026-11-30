@@ -1028,7 +1028,7 @@ class TestFITParser:
         """fit_export_spec.json loads; field IDs and names match exporter expectations."""
         from rowingdata import fitwrite_spec
         raw = fitwrite_spec.load_fit_spec_raw()
-        assert raw['version'] == 6
+        assert raw['version'] == 7
         assert raw['protocol_version'] == 1
         assert raw['handle_force_curve_field_id'] == 60
         assert raw['instroke_dynamic']['curve_start'] == 60
@@ -1043,6 +1043,7 @@ class TestFITParser:
         assert len(spec['PEAK_POSITION_DEV_FIELDS']) == 2
         assert spec['PEAK_POSITION_DEV_FIELDS'][0][7] == 'peak_norm'
         assert len(spec['INSTROKE_AXIS_DEV_FIELDS']) == 3
+        assert [f[0] for f in spec['RECORD_TIME_DEV_FIELDS']] == [97]
 
     def test_fitwrite_detect_instroke_columns(self):
         """_detect_instroke_columns finds curve_data and Quiske curve columns."""

@@ -300,6 +300,39 @@ class TestStandardEncoding(unittest.TestCase):
         assert record.get_value('heart_rate') == 254
 
 
+    def test_timestamp_ms_carries_the_truncated_milliseconds(self):
+        """TimestampMs (97): native timestamp is the whole-second floor (§5.1)."""
+        df = _sample_df()
+        df['TimeStamp (sec)'] = [1.0e9, 1.0e9 + 5.999, 1.0e9 + 7.5]
+        fit = self._write(df=df)
+        desc = _descriptions(fit)
+        assert desc[97]['name'] == 'TimestampMs'
+        assert desc[97]['units'] == 'ms' and desc[97]['scale'] == 1
+        records = list(fit.get_messages('record'))
+        seconds = [_record_field(r, 'timestamp').raw_value for r in records]
+        assert [t - seconds[0] for t in seconds] == [0, 5, 7]
+        ms = [_record_field(r, 'TimestampMs') for r in records]
+        assert ms[0] is None  # 0 ms: omitted, absent means the whole second
+        assert [f.raw_value for f in ms[1:]] == [999, 500]
+
+    def test_timestamp_ms_not_written_for_whole_seconds(self):
+        df = _sample_df()
+        df['TimeStamp (sec)'] = [1.0e9, 1.0e9 + 2.0, 1.0e9 + 4.0]
+        fit = self._write(df=df)
+        assert 97 not in _descriptions(fit)
+
+    def test_lap_start_is_truncated_like_its_records(self):
+        """A lap starting at x.6 s starts at second x, the second of its first record."""
+        df = _sample_df()
+        df['TimeStamp (sec)'] = [1.0e9, 1.0e9 + 2.6, 1.0e9 + 4.6]
+        df[' WorkoutState'] = [1, 3, 1]
+        fit = self._write(df=df)
+        records = list(fit.get_messages('record'))
+        laps = list(fit.get_messages('lap'))
+        assert [_record_field(lap, 'start_time').raw_value for lap in laps] == [
+            _record_field(r, 'timestamp').raw_value for r in records]
+
+
 class TestInstrokeNamespace(unittest.TestCase):
     """HandleForceCurve is the one curve in the FIT file; unallocated IDs stay private."""
 
@@ -370,6 +403,73 @@ class TestReaderMapsStandardFields(unittest.TestCase):
         fitwrite.write_fit(self.outfile, df, row_date='2016-01-01')
         parsed = rowingdata.FITParser(self.outfile).df
         assert list(parsed[' WorkoutState']) == [1, 3, 5]
+
+    def test_timestamp_ms_round_trips(self):
+        df = _sample_df()
+        df['TimeStamp (sec)'] = [1.0e9 + 0.25, 1.0e9 + 5.999, 1.0e9 + 7.5]
+        df[' WorkoutState'] = [1, 3, 1]
+        fitwrite.write_fit(self.outfile, df, row_date='2016-01-01')
+        parsed = rowingdata.FITParser(self.outfile).df
+        assert ' TimestampMs (ms)' not in parsed.columns
+        times = list(parsed['TimeStamp (sec)'])
+        for got, want in zip(times, df['TimeStamp (sec)']):
+            assert abs(got - want) < 1e-6
+        elapsed = list(parsed[' ElapsedTime (sec)'])
+        assert [round(e, 3) for e in elapsed] == [0.0, 5.749, 7.25]
+        assert list(parsed[' lapIdx']) == [0, 1, 2]
+
+    def test_timestamp_ms_of_1000_or_more_is_missing(self):
+        """Values of 1000 and above are invalid (§5.1): the record keeps its whole second."""
+        self._write_file_with_dev_field(97, 'TimestampMs', 'UINT16', 'ms', [250, 1000, 4000])
+        parsed = rowingdata.FITParser(self.outfile).df
+        elapsed = list(parsed[' ElapsedTime (sec)'])
+        assert [round(e, 3) for e in elapsed] == [0.0, 1.75, 3.75]
+
+    def _write_file_with_dev_field(self, field_id, name, base_type, units, values,
+                                   protocol_version=1):
+        """A hand-written file with one record-level developer field, 2 s apart."""
+        from fit_tool.base_type import BaseType
+        from fit_tool.developer_field import DeveloperField
+        from fit_tool.fit_file_builder import FitFileBuilder
+        from fit_tool.profile.messages.developer_data_id_message import DeveloperDataIdMessage
+        from fit_tool.profile.messages.field_description_message import FieldDescriptionMessage
+        from fit_tool.profile.messages.file_id_message import FileIdMessage
+        from fit_tool.profile.messages.record_message import RecordMessage
+        from fit_tool.profile.profile_type import FileType, Manufacturer
+
+        bt = getattr(BaseType, base_type)
+        size = 1 if base_type == 'UINT8' else 2
+        builder = FitFileBuilder(auto_define=True, min_string_size=50)
+        file_id = FileIdMessage()
+        file_id.type = FileType.ACTIVITY
+        file_id.manufacturer = Manufacturer.GARMIN.value
+        file_id.time_created = 1_000_000_000_000
+        builder.add(file_id)
+        dev_id = DeveloperDataIdMessage()
+        dev_id.application_id = fitwrite.ROWINGDATA_APP_ID
+        dev_id.developer_data_index = 0
+        if protocol_version is not None:
+            dev_id.application_version = protocol_version
+        builder.add(dev_id)
+        desc = FieldDescriptionMessage()
+        desc.developer_data_index = 0
+        desc.field_definition_number = field_id
+        desc.fit_base_type_id = bt.value
+        desc.field_name = name
+        desc.scale = 1
+        desc.offset = 0
+        desc.units = units
+        builder.add(desc)
+        for i, value in enumerate(values):
+            field = DeveloperField(
+                developer_data_index=0, field_id=field_id, size=size, name=name,
+                base_type=bt, scale=1, offset=0, units=units)
+            field.set_value(0, value)
+            rec = RecordMessage(developer_fields=[field])
+            rec.timestamp = 1_000_000_000_000 + i * 2000
+            rec.distance = 8.5 * (i + 1)
+            builder.add(rec)
+        builder.build().to_file(self.outfile)
 
     def _write_file_with_field_9(self, states, protocol_version):
         """An older file: record field 9 (WorkoutState), written by hand since
